@@ -362,6 +362,134 @@ void nfs(fact_obj_t *fobj)
 	// polynomial exists.  Restore the caller's value on the way out.
 	int user_snfs = fobj->nfs_obj.snfs;
 
+	// check to see if a nfs job file exists for this input	
+	fobj->nfs_obj.cado_poly_import = 0;
+	{
+		int ignore_nfs_job = 0;
+		FILE *data;
+		char tmpstr[1024];
+
+		if (fobj->nfs_obj.cadoMsieve)
+		{
+			struct stat cado_workdir_stat;
+			if (stat("cadoWorkdir", &cado_workdir_stat) == 0)
+			{
+				ignore_nfs_job = 1;
+				if (fobj->VFLAG > 0)
+					printf("nfs: found CADO work directory, ignoring nfs job file\n");
+
+				mpz_t g;
+				mpz_init_set(g, fobj->nfs_obj.gmp_n);
+				char* candidate_path = NULL;
+				if (check_cadoWorkdir(g, &candidate_path)) { // match
+					mpz_set(fobj->nfs_obj.gmp_n, g);
+					mpz_set(fobj->N, g);
+					copy_file(candidate_path, "nfs.poly"); // so cado can import
+					copy_file(candidate_path, "nfs.job"); // so parse_job_file inside nfs_run succeeds
+					fobj->nfs_obj.cado_poly_import = 1;
+					fobj->nfs_obj.cado_poly_sqside = NEITHER_SPQ;
+					free(candidate_path);
+				}
+				else
+				{
+					ignore_nfs_job = 0;
+				}
+				mpz_clear(g);
+			}
+			else if (errno != ENOENT)
+			{
+				ignore_nfs_job = 1;
+				printf("nfs: unable to check CADO work directory: %s; ignoring nfs job file\n",
+					strerror(errno));
+			}
+		}
+
+		data = ignore_nfs_job ? (FILE*)-1 : fopen(fobj->nfs_obj.job_infile, "r");
+
+		if (data != NULL && data != (FILE*)-1)
+		{
+			char *substr;
+			mpz_t tmpz;
+			mpz_t g;
+
+			//read in the number from the job file
+			mpz_init(tmpz);
+			mpz_init(g);
+
+			// may not be sufficient, in extreme cases...
+			if (fgets(tmpstr, 1024, data) == NULL)
+				strcpy(tmpstr, "N 0");	// empty savefile: matches no input
+			substr = tmpstr + 2;
+			mpz_set_str(tmpz, substr, 0);	//auto detect the base
+
+			if (resume_check_input_match(tmpz, fobj->nfs_obj.gmp_n, g, fobj->VFLAG))
+			{
+				if (fobj->VFLAG > 0)
+					printf("nfs: found nfs job file, resuming nfs\n");
+
+				if (fobj->nfs_obj.cadoMsieve)
+				{
+					int sqside;
+					if (ggnfs_to_cado(fobj, tmpz, &sqside))
+					{
+						fobj->nfs_obj.cado_poly_import = 1;
+						fobj->nfs_obj.cado_poly_sqside = sqside;
+					}
+					else
+					{
+						printf("nfs: could not import the saved polynomial; CADO-NFS will select one\n");
+					}
+				}
+
+				// remove any common factor so the input exactly matches
+				// the file
+				mpz_tdiv_q(fobj->nfs_obj.gmp_n, fobj->nfs_obj.gmp_n, g);
+				mpz_set(fobj->N, fobj->nfs_obj.gmp_n);
+			}
+			mpz_clear(tmpz);
+			mpz_clear(g);
+			fclose(data);
+		}
+		else if (data == NULL) {
+			data = fopen("nfs.poly", "r");
+			if (data != NULL) {
+				char *substr;
+				mpz_t tmpz;
+				mpz_t g;
+
+				//read in the number from the job file
+				mpz_init(tmpz);
+				mpz_init(g);
+
+				// may not be sufficient, in extreme cases...
+				if (fgets(tmpstr, 1024, data) == NULL)
+					strcpy(tmpstr, "n: 0");	// empty savefile: matches no input
+				substr = tmpstr + 2;
+				mpz_set_str(tmpz, substr, 0);	//auto detect the base
+
+				if (resume_check_input_match(tmpz, fobj->nfs_obj.gmp_n, g, fobj->VFLAG))
+				{
+					if (fobj->VFLAG > 0)
+						printf("nfs: found nfs.poly file, resuming nfs\n");
+
+					if (fobj->nfs_obj.cadoMsieve)
+					{
+						fobj->nfs_obj.cado_poly_import = 1;
+						fobj->nfs_obj.cado_poly_sqside = NEITHER_SPQ;
+					}
+
+					// remove any common factor so the input exactly matches
+					// the file
+					mpz_tdiv_q(fobj->nfs_obj.gmp_n, fobj->nfs_obj.gmp_n, g);
+					mpz_set(fobj->N, fobj->nfs_obj.gmp_n);
+				}
+				mpz_clear(tmpz);
+				mpz_clear(g);
+				fclose(data);
+			}
+		}
+	}
+
 	nfs_run(fobj);
 
 	fobj->nfs_obj.snfs = user_snfs;
