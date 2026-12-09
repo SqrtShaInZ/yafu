@@ -1238,7 +1238,7 @@ int ggnfs_to_cado(fact_obj_t *fobj, mpz_srcptr expected_n, int *sqside)
 		goto write_error_no_close;
 	}
 	out = NULL;
-	*sqside = side == RATIONAL_SPQ ? 0 : 1;
+	*sqside = side;
 	ok = 1;
 	goto done;
 
