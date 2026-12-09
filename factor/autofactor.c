@@ -2701,6 +2701,32 @@ void factor(fact_obj_t *fobj)
 			ignore_nfs_job = 1;
 			if (fobj->VFLAG > 0)
 				printf("fac: found CADO work directory, ignoring nfs job file\n");
+			
+			mpz_t g;
+			mpz_init_set(g, b);
+			char* candidate_path = NULL;
+			if (check_cadoWorkdir(g, &candidate_path)) { // match
+				mpz_set(b, g);
+				mpz_set(fobj->N, b);
+				mpz_set(origN, b);
+				mpz_set(copyN, b);
+				copy_file(candidate_path, "nfs.poly"); // so cado can import
+				copy_file(candidate_path, "nfs.job"); // so parse_job_file inside nfs_run succeeds
+				fobj->nfs_obj.cado_poly_import = 1;
+				fobj->nfs_obj.cado_poly_sqside = NEITHER_SPQ;
+
+				// override starting point
+				fact_state = state_nfs;
+				override_fact_state = 1;
+
+				// if for some reason nfs doesn't find factors (such as
+				// a user specified time out or -ns, -nc, etc.), 
+				// don't continue ecm-ing, etc.
+				quit_after_sieve_method = 1;
+				free(candidate_path);
+			}
+			else ignore_nfs_job = 0;
+			mpz_clear(g);
 		}
 		else if (errno != ENOENT)
 		{
@@ -2710,9 +2736,9 @@ void factor(fact_obj_t *fobj)
 		}
 	}
 
-	data = ignore_nfs_job ? NULL : fopen(fobj->nfs_obj.job_infile,"r");
+	data = ignore_nfs_job ? (FILE*)-1 : fopen(fobj->nfs_obj.job_infile,"r");
 
-	if (data != NULL)
+	if (data != NULL && data != (FILE*)-1)
 	{	
 		char *substr;
 		mpz_t tmpz;
@@ -2766,6 +2792,55 @@ void factor(fact_obj_t *fobj)
 		mpz_clear(tmpz);
 		mpz_clear(g);
 		fclose(data);
+	}
+	else if (data == NULL) {
+		data = fopen("nfs.poly", "r");
+		if (data != NULL) {
+			char *substr;
+			mpz_t tmpz;
+			mpz_t g;
+
+			//read in the number from the job file
+			mpz_init(tmpz);
+			mpz_init(g);
+
+			// may not be sufficient, in extreme cases...
+			if (fgets(tmpstr,1024,data) == NULL)
+				strcpy(tmpstr, "n: 0");	// empty savefile: matches no input
+			substr = tmpstr + 2;
+			mpz_set_str(tmpz, substr, 0);	//auto detect the base
+
+			if (resume_check_input_match(tmpz, b, g, fobj->VFLAG))
+			{
+				if (fobj->VFLAG > 0)
+					printf("fac: found nfs.poly file, resuming nfs\n");
+
+				if (fobj->nfs_obj.cadoMsieve)
+				{
+					fobj->nfs_obj.cado_poly_import = 1;
+					fobj->nfs_obj.cado_poly_sqside = NEITHER_SPQ;
+				}
+
+				// remove any common factor so the input exactly matches
+				// the file
+				mpz_tdiv_q(b, b, g);
+				mpz_set(fobj->N, b);
+				mpz_set(origN, b);
+				mpz_set(copyN, b);
+
+				// override starting point
+				fact_state = state_nfs;
+				override_fact_state = 1;
+
+				// if for some reason nfs doesn't find factors (such as
+				// a user specified time out or -ns, -nc, etc.), 
+				// don't continue ecm-ing, etc.
+				quit_after_sieve_method = 1;
+			}
+			mpz_clear(tmpz);
+			mpz_clear(g);
+			fclose(data);
+		}
 	}
 
 	// Work done (trial division, rho, ECM curves, ...) applies to the number it

@@ -23,14 +23,18 @@ benefit from your work.
 #include "ytools.h"
 #include "threadpool.h"
 #include <math.h>
-#include <sys/stat.h>
 
-#ifndef _WIN32
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#else
+#include <dirent.h>
 #include <unistd.h>
-#endif
-
-#ifdef _MSC_VER
-#include <direct.h>		// _getcwd
+#include <sys/stat.h>
 #endif
 
 #ifdef __MINGW32__
@@ -190,7 +194,7 @@ void checkFilePresence(char* name) {
 	fclose(fp);
 }
 
-static void copy_file(const char *source, const char *destination) {
+void copy_file(const char *source, const char *destination) {
 	FILE *src = fopen(source, "rb");
 	FILE *dst;
 	char buffer[65536];
@@ -231,6 +235,120 @@ static void copy_file(const char *source, const char *destination) {
 		}
 	}
 }
+
+// Recursively deletes a directory and all its contents
+void remove_dir_recursive(const char *dir) {
+    char path[1024];
+#ifdef _WIN32
+    char pattern[1024];
+    snprintf(pattern, sizeof(pattern), "%s/*", dir);
+    WIN32_FIND_DATAA ffd;
+    HANDLE hFind = FindFirstFileA(pattern, &ffd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(ffd.cFileName, ".") == 0 || strcmp(ffd.cFileName, "..") == 0) continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, ffd.cFileName);
+            if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_dir_recursive(path);
+			else DeleteFileA(path);
+        } while (FindNextFileA(hFind, &ffd) != 0);
+        FindClose(hFind);
+    }
+    _rmdir(dir);
+#else
+    DIR *dp = opendir(dir);
+    if (dp) {
+        struct dirent *entry;
+        struct stat st;
+        while ((entry = readdir(dp)) != NULL) {
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+            if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) remove_dir_recursive(path);
+            else unlink(path);
+        }
+        closedir(dp);
+    }
+    rmdir(dir);
+#endif
+}
+
+int poly_matches_input(const char *filepath, mpz_ptr target_n) {
+    FILE *fp = fopen(filepath, "r");
+    if (!fp) return 0;
+    char line[4096];
+    int found = 0;
+	mpz_t N_val, remainder;
+	mpz_init_set_ui(N_val, 0);
+	mpz_init_set_ui(remainder, 1);
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "n:", 2) == 0) {
+            char *val = line + 2;
+            while (*val == ' ' || *val == '\t') val++;
+            val[strcspn(val, "\r\n")] = '\0';
+			mpz_set_str(N_val, val, 10);
+			mpz_mod(remainder, N_val, target_n);
+            if (mpz_cmp_ui(remainder, 0 == 0)) {
+				found = 1;
+				mpz_set(target_n, N_val);
+			}
+            break;
+        }
+    }
+    fclose(fp);
+	mpz_clears(N_val, remainder, NULL);
+    return found;
+}
+
+// Returns 1 if exact single matching .poly found (path written to matched_path), 0 otherwise.
+// Wipes cadoWorkdir if >1 c*.poly files exist.
+int check_cadoWorkdir(mpz_ptr target_n, char** candidate_path) {
+    const char *dir = "cadoWorkdir";
+	int self_allocated = 0;
+    if (*candidate_path == NULL) {
+		*candidate_path = (char*)malloc(1024);
+		self_allocated = 1;
+	}
+    int poly_count = 0;
+#ifdef _WIN32
+    WIN32_FIND_DATAA ffd;
+    HANDLE hFind = FindFirstFileA("cadoWorkdir/c*.poly", &ffd);
+    if (hFind == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            poly_count++;
+            if (poly_count == 1) {
+                snprintf(*candidate_path, 1024, "%s/%s", dir, ffd.cFileName);
+            } else {
+                break; // Already > 1, stop scanning early
+            }
+        }
+    } while (FindNextFileA(hFind, &ffd) != 0);
+    FindClose(hFind);
+#else
+    DIR *dp = opendir(dir);
+    if (!dp) return 0;
+    struct dirent *entry;
+    while ((entry = readdir(dp)) != NULL) {
+        const char *name = entry->d_name;
+        size_t len = strlen(name);
+        if (len > 6 && name[0] == 'c' && strcmp(name + len - 5, ".poly") == 0) {
+            poly_count++;
+            if (poly_count == 1) {
+                snprintf(*candidate_path, 1024, "%s/%s", dir, name);
+            }
+			else break;
+        }
+    }
+    closedir(dp);
+#endif
+    if (poly_count != 1) {
+        remove_dir_recursive(dir);
+		if (self_allocated) free(*candidate_path);
+        return 0;
+    }
+    if (poly_count == 1 && poly_matches_input(*candidate_path, target_n)) return 1;
+    return 0;
+}
+
 
 //----------------------- NFS ENTRY POINT ------------------------------------//
 static void nfs_run(fact_obj_t *fobj);
@@ -891,13 +1009,18 @@ static void nfs_run(fact_obj_t *fobj)
 				size_t command_len = strlen(syscmd);
 				n = snprintf(syscmd + command_len,
 						sizeof(syscmd) - command_len,
-						"tasks.polyselect.import=nfs.poly "
-						"tasks.sieve.sqside=%d ",
-						fobj->nfs_obj.cado_poly_sqside);
+						"tasks.polyselect.import=nfs.poly ");
 				if (n < 0 || (size_t)n >=
 						sizeof(syscmd) - command_len) {
 					printf("nfs: CADO command is too long\n");
 					exit(-1);
+				}
+				if (fobj->nfs_obj.cado_poly_sqside != NEITHER_SPQ) {
+					command_len = strlen(syscmd);
+					n = snprintf(syscmd + command_len,
+							sizeof(syscmd) - command_len,
+							"tasks.sieve.sqside=%d ",
+							fobj->nfs_obj.cado_poly_sqside == ALGEBRAIC_SPQ);
 				}
 			}
 			else if (job.snfs != NULL) {

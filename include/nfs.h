@@ -90,6 +90,7 @@ typedef struct
     int siever;
 } snfs_t;
 
+int check_cadoWorkdir(mpz_ptr target_n, char** candidate_path);
 /* ============================ interface to nfs factoring ============================ */
 extern void nfs(fact_obj_t* fobj);
 extern snfs_t* snfs_find_form(fact_obj_t* fobj, mpz_t n);
