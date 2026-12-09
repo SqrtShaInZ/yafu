@@ -360,7 +360,23 @@ static void nfs_run(fact_obj_t *fobj)
 
 			if (fobj->nfs_obj.cadoMsieve) {
 				// CADO-NFS takes care of resuming progress
-				nfs_state = NFS_STATE_POLY;
+				nfs_state = fobj->nfs_obj.cado_poly_import ?
+					NFS_STATE_CADO : NFS_STATE_POLY;
+				if (nfs_state == NFS_STATE_CADO) { // read again
+					job.poly = (mpz_polys_t*)malloc(sizeof(mpz_polys_t));
+					mpz_poly_init(&job.poly->alg);
+					mpz_poly_init(&job.poly->rat);
+					mpz_init(job.poly->m);
+					if (fobj->nfs_obj.snfs) {
+						job.snfs = (snfs_t*)malloc(sizeof(snfs_t));
+						snfs_init(job.snfs);
+					}
+					parse_job_file(fobj, &job); // this will initialize difficulty and sdifficulty
+					if (fobj->nfs_obj.snfs) {
+						job.snfs->poly = job.poly;
+						mpz_set(job.snfs->n, fobj->nfs_obj.gmp_n);
+					}
+				}
 				break;
 			} else {
 				// determine what to do next based on the state of various files.
@@ -871,7 +887,20 @@ static void nfs_run(fact_obj_t *fobj)
 				initial_cado = 0;
 			}
 
-			if (job.snfs != NULL) {
+			if (fobj->nfs_obj.cado_poly_import) {
+				size_t command_len = strlen(syscmd);
+				n = snprintf(syscmd + command_len,
+						sizeof(syscmd) - command_len,
+						"tasks.polyselect.import=nfs.poly "
+						"tasks.sieve.sqside=%d ",
+						fobj->nfs_obj.cado_poly_sqside);
+				if (n < 0 || (size_t)n >=
+						sizeof(syscmd) - command_len) {
+					printf("nfs: CADO command is too long\n");
+					exit(-1);
+				}
+			}
+			else if (job.snfs != NULL) {
 				FILE *poly = fopen("nfs.poly", "w");
 				size_t used = 0;
 				if (poly == NULL) {
@@ -953,6 +982,7 @@ static void nfs_run(fact_obj_t *fobj)
 				printf("nfs: cado-nfs failed\n");
 				exit(-1);
 			}
+			fobj->nfs_obj.cado_poly_import = 0;
 
 			checkFilePresence(cado_poly);
 			checkFilePresence(cado_purged);

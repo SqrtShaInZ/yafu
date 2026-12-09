@@ -309,6 +309,8 @@ void init_factobj(fact_obj_t* fobj)
     fobj->nfs_obj.ttime = 0.0;
 
     fobj->nfs_obj.cadoMsieve = 0;
+    fobj->nfs_obj.cado_poly_import = 0;
+    fobj->nfs_obj.cado_poly_sqside = 1;
     fobj->nfs_obj.lindep_poly_search = 0;
     strcpy(fobj->nfs_obj.convert_poly_path, "");
     strcpy(fobj->nfs_obj.stage1_args, "");
@@ -731,6 +733,8 @@ void copy_factobj(fact_obj_t* dest, fact_obj_t* src, int parameters_only)
     strcpy(dest->nfs_obj.ggnfs_dir, src->nfs_obj.ggnfs_dir);
 
     dest->nfs_obj.cadoMsieve = src->nfs_obj.cadoMsieve;
+    dest->nfs_obj.cado_poly_import = src->nfs_obj.cado_poly_import;
+    dest->nfs_obj.cado_poly_sqside = src->nfs_obj.cado_poly_sqside;
     dest->nfs_obj.lindep_poly_search = src->nfs_obj.lindep_poly_search;
     strcpy(dest->nfs_obj.cado_dir, src->nfs_obj.cado_dir);
     strcpy(dest->nfs_obj.convert_poly_path, src->nfs_obj.convert_poly_path);

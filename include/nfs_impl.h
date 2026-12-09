@@ -228,6 +228,7 @@ void* batch_launcher(void* ptr);
 double find_best_msieve_poly(fact_obj_t* fobj, nfs_job_t* job, char *jobfile_name, int write_jobfile);
 void msieve_to_ggnfs(fact_obj_t* fobj, nfs_job_t* job);
 void ggnfs_to_msieve(fact_obj_t* fobj, nfs_job_t* job);
+int ggnfs_to_cado(fact_obj_t* fobj, mpz_srcptr expected_n, int* sqside);
 int get_ggnfs_params(fact_obj_t* fobj, nfs_job_t* job);
 int check_for_sievers(fact_obj_t* fobj, int revert_to_siqs);
 void nfs_set_sievername(fact_obj_t * fobj, nfs_job_t * job);
@@ -335,4 +336,3 @@ extern double ggnfs_table_Gimarel[GGNFS_TABLE_ROWS_NEW][GGNFS_TABLE_COLS_NEW];
 
 
 #endif
-

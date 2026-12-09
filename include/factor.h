@@ -485,6 +485,8 @@ typedef struct
 	char filearg[GSTR_MAXSIZE]; // used to facilitate external trial sieving
 
     uint32_t cadoMsieve;
+    int cado_poly_import;
+    int cado_poly_sqside;
     int lindep_poly_search;
     char cado_dir[GSTR_MAXSIZE];
     char convert_poly_path[GSTR_MAXSIZE];

@@ -32,6 +32,9 @@ code to the public domain.
 #include "mpz_aprcl.h"
 #include "cmdOptions.h"
 #include <stdint.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/stat.h>
 #include "autofactor.h"
 #include "gmp.h"
 #ifdef HAVE_GMP_ECM
@@ -2688,7 +2691,26 @@ void factor(fact_obj_t *fobj)
 	}
 
 	// check to see if a nfs job file exists for this input	
-	data = fopen(fobj->nfs_obj.job_infile,"r");
+	fobj->nfs_obj.cado_poly_import = 0;
+	int ignore_nfs_job = 0;
+	if (fobj->nfs_obj.cadoMsieve)
+	{
+		struct stat cado_workdir_stat;
+		if (stat("cadoWorkdir", &cado_workdir_stat) == 0)
+		{
+			ignore_nfs_job = 1;
+			if (fobj->VFLAG > 0)
+				printf("fac: found CADO work directory, ignoring nfs job file\n");
+		}
+		else if (errno != ENOENT)
+		{
+			ignore_nfs_job = 1;
+			printf("fac: unable to check CADO work directory: %s; ignoring nfs job file\n",
+				strerror(errno));
+		}
+	}
+
+	data = ignore_nfs_job ? NULL : fopen(fobj->nfs_obj.job_infile,"r");
 
 	if (data != NULL)
 	{	
@@ -2710,6 +2732,20 @@ void factor(fact_obj_t *fobj)
 		{
             if (fobj->VFLAG > 0)
                 printf("fac: found nfs job file, resuming nfs\n");
+
+			if (fobj->nfs_obj.cadoMsieve)
+			{
+				int sqside;
+				if (ggnfs_to_cado(fobj, tmpz, &sqside))
+				{
+					fobj->nfs_obj.cado_poly_import = 1;
+					fobj->nfs_obj.cado_poly_sqside = sqside;
+				}
+				else
+				{
+					printf("fac: could not import the saved polynomial; CADO-NFS will select one\n");
+				}
+			}
 
 			// remove any common factor so the input exactly matches
 			// the file
