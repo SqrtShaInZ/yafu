@@ -747,7 +747,7 @@ static void t_cli_lindep_snfs_choice(tk_ctx *tk)
     if (!ts_find_bin()) return;
     out = ts_run_input("fib_lll_snfs",
         "factor(" BB_FIB_LLL ")",
-        "-plan none -max_nfs 1 -max_siqs 1 -v -lindep_poly_search 1",
+        "-plan none -max_nfs 1 -max_siqs 1 -v -lindep_poly_search",
         dir, sizeof dir);
     TK_REQUIRE(tk, out != NULL, "could not run yafu");
     if (tk_verbose(tk))
