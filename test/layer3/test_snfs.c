@@ -289,6 +289,8 @@ static const snfs_case cases[] = {
     { "xyyxf_cyclo42", "105^168+168^105",
       "116828958454431127485239241358684269359134352619682267983198254354987756111412974552694993941108966923531222447507",
       SNFS_XYYXF, ST_POLY, 114, 0, 6, 114.70, 42 },
+    /* cyclotomic quotient: base 118 is outside the old 13..99 brent range */
+    { "brent_quotient_118", "(118^121+1)/(118^11+1)", NULL, SNFS_BRENT, ST_POLY, 225, 0, 5, 227.91, 121 },
 };
 #define NCASES ((int)(sizeof cases / sizeof cases[0]))
 
@@ -433,7 +435,7 @@ CASE_FN(18) CASE_FN(19) CASE_FN(20) CASE_FN(21) CASE_FN(22) CASE_FN(23)
 CASE_FN(24) CASE_FN(25) CASE_FN(26) CASE_FN(27) CASE_FN(28) CASE_FN(29)
 CASE_FN(30) CASE_FN(31) CASE_FN(32) CASE_FN(33) CASE_FN(34) CASE_FN(35)
 CASE_FN(36) CASE_FN(37) CASE_FN(38) CASE_FN(39) CASE_FN(40) CASE_FN(41) CASE_FN(42) CASE_FN(43)
-CASE_FN(44)
+CASE_FN(44) CASE_FN(45)
 
 static void t_gnfs_size_estimate(tk_ctx *tk)
 {
@@ -1146,6 +1148,7 @@ static const tk_test tk__snfs_tests[] = {
     { "cyclo_buildpoly_2", t_case_42, "fast snfs integration cyclotomic" },
     { "cyclo_phi84_10615", t_case_43, "fast snfs integration cyclotomic" },
     { "xyyxf_cyclo42", t_case_44, "fast snfs integration cyclotomic" },
+    { "brent_quotient_118", t_case_45, "fast snfs integration" },
     { "gnfs_size_estimate", t_gnfs_size_estimate, "fast snfs integration" },
     { "lll_reduction", t_lll_reduction, "lll" },
     { "fibonacci_lll_fallback", t_fibonacci_lll_fallback, "fiblll" },
