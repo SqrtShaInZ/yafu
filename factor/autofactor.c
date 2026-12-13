@@ -2807,6 +2807,9 @@ void factor(fact_obj_t *fobj)
 					fwork.snfs_equiv_size = 0;
 					fobj->nfs_obj.snfs = 0;
 					fwork.target_job_type = qs_wins ? job_siqs : job_gnfs;
+					if (fobj->VFLAG >= 0)
+						printf("fac: job type determined to be %s\n",
+							qs_wins ? "siqs" : "gnfs");
 				}
 			}
 
