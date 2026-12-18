@@ -1354,20 +1354,27 @@ uint32_t parse_job_file(fact_obj_t *fobj, nfs_job_t *job)
  		{
  			if (strstr(substr + 5, "snfs")) // case sensitive
  			{
- 				job->snfs = malloc(sizeof(snfs_t));
-                is_snfs = 1;
- 				if (job->snfs == NULL)
- 				{
- 					printf("nfs: couldn't allocate memory!\n");
- 					exit(-1);
- 				} 
-                else if (fobj->VFLAG > 0)
-                {
-                    printf("nfs: found type: snfs\n");
-                    printf("nfs: initializing snfs poly\n");
-                }
+				is_snfs = 1;
+				if (job->snfs == NULL)
+				{
+					job->snfs = malloc(sizeof(snfs_t));
+					if (job->snfs == NULL)
+					{
+						printf("nfs: couldn't allocate memory!\n");
+						exit(-1);
+					}
+					if (fobj->VFLAG > 0)
+					{
+						printf("nfs: found type: snfs\n");
+						printf("nfs: initializing snfs poly\n");
+					}
+					snfs_init(job->snfs);
+				}
+				else if (fobj->VFLAG > 0)
+				{
+					printf("nfs: found type: snfs\n");
+				}
 				logprint(flog, "type: snfs\n");
- 				snfs_init(job->snfs);
  			}
 			continue;
 		}

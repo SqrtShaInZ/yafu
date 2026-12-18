@@ -23,6 +23,7 @@ benefit from your work.
 #include "ytools.h"
 #include "threadpool.h"
 #include <math.h>
+#include <ctype.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -271,22 +272,208 @@ void remove_dir_recursive(const char *dir) {
 #endif
 }
 
+typedef struct
+{
+    int degree;
+    mpz_t c[MAX_POLY_DEGREE + 1];
+    mpz_t y0, y1, m;
+    int have_y0, have_y1, have_m;
+} cado_poly_file_t;
+
+static void cado_poly_file_init(cado_poly_file_t *p)
+{
+    int i;
+    p->degree = 0;
+    p->have_y0 = p->have_y1 = p->have_m = 0;
+    for (i = 0; i <= MAX_POLY_DEGREE; i++)
+        mpz_init_set_ui(p->c[i], 0);
+    mpz_init_set_ui(p->y0, 0);
+    mpz_init_set_ui(p->y1, 0);
+    mpz_init_set_ui(p->m, 0);
+}
+
+static void cado_poly_file_clear(cado_poly_file_t *p)
+{
+    int i;
+    for (i = 0; i <= MAX_POLY_DEGREE; i++)
+        mpz_clear(p->c[i]);
+    mpz_clear(p->y0);
+    mpz_clear(p->y1);
+    mpz_clear(p->m);
+}
+
+static int read_cado_poly_file(const char *filepath, cado_poly_file_t *p)
+{
+    FILE *fp = fopen(filepath, "r");
+    char line[4096];
+    int found_coeff = 0;
+
+    if (fp == NULL)
+        return 0;
+
+    while (fgets(line, sizeof(line), fp))
+    {
+        char *key = line;
+        char *colon, *val, *end;
+        char *digit_end;
+        long idx;
+
+        while (*key == ' ' || *key == '\t')
+            key++;
+        if (*key == '#' || *key == '\0' || *key == '\r' || *key == '\n')
+            continue;
+        colon = strchr(key, ':');
+        if (colon == NULL)
+            continue;
+        end = colon - 1;
+        while (end >= key && (*end == ' ' || *end == '\t'))
+            *end-- = '\0';
+        *colon = '\0';
+        val = colon + 1;
+        while (*val == ' ' || *val == '\t')
+            val++;
+        val[strcspn(val, "\r\n")] = '\0';
+
+        if (strcmp(key, "Y0") == 0)
+        {
+            if (mpz_set_str(p->y0, val, 10) == 0)
+                p->have_y0 = 1;
+        }
+        else if (strcmp(key, "Y1") == 0)
+        {
+            if (mpz_set_str(p->y1, val, 10) == 0)
+                p->have_y1 = 1;
+        }
+        else if (strcmp(key, "m") == 0)
+        {
+            if (mpz_set_str(p->m, val, 10) == 0)
+                p->have_m = 1;
+        }
+        else if (key[0] == 'c' && isdigit((unsigned char)key[1]))
+        {
+            idx = strtol(key + 1, &digit_end, 10);
+            if (*digit_end != '\0' || idx < 0 || idx > MAX_POLY_DEGREE)
+                continue;
+            if (mpz_set_str(p->c[idx], val, 10) == 0)
+            {
+                found_coeff = 1;
+                if (idx > p->degree && mpz_sgn(p->c[idx]) != 0)
+                    p->degree = (int)idx;
+            }
+        }
+    }
+    fclose(fp);
+    return found_coeff;
+}
+
+static double mpz_log10_abs(mpz_srcptr x)
+{
+    mpz_t a;
+    signed long exp;
+    double mant, v;
+
+    if (mpz_sgn(x) == 0)
+        return 0.0;
+    mpz_init(a);
+    mpz_abs(a, x);
+    mant = mpz_get_d_2exp(&exp, a);
+    v = log10(fabs(mant)) + (double)exp * log10(2.0);
+    mpz_clear(a);
+    return v;
+}
+
+// A polynomial is considered SNFS when the sum of the squares of its
+// algebraic coefficients is smaller than (d+1) * log^2(N).  GNFS
+// polynomials have at least one very large coefficient, while SNFS
+// polynomials have small coefficients.
+int nfs_poly_file_is_snfs(const char *filepath, mpz_srcptr n, double *difficulty)
+{
+    cado_poly_file_t p;
+    mpz_t sum, tmp;
+    int i, is_snfs = 0;
+    size_t bits;
+    uint64_t bound;
+    int have_poly;
+
+    if (difficulty != NULL)
+        *difficulty = 0.0;
+    if (mpz_cmp_ui(n, 1) <= 0)
+        return 0;
+
+    cado_poly_file_init(&p);
+    have_poly = read_cado_poly_file(filepath, &p);
+    if (have_poly && p.degree >= 1)
+    {
+        bits = mpz_sizeinbase(n, 2);
+        bound = (uint64_t)(p.degree + 1) * (uint64_t)bits * (uint64_t)bits;
+        mpz_init_set_ui(sum, 0);
+        mpz_init_set_ui(tmp, 0);
+        is_snfs = 1;
+        for (i = 0; i <= p.degree; i++)
+        {
+            mpz_mul(tmp, p.c[i], p.c[i]);
+            mpz_add(sum, sum, tmp);
+            if (mpz_cmp_ui(sum, (unsigned long)bound) >= 0)
+            {
+                is_snfs = 0;
+                break;
+            }
+        }
+        if (is_snfs && (difficulty != NULL))
+        {
+            double logy = 0.0;
+            double logc;
+
+            if (p.have_y0)
+                logy = MAX(logy, mpz_log10_abs(p.y0));
+            if (p.have_y1)
+                logy = MAX(logy, mpz_log10_abs(p.y1));
+            if (p.have_m)
+                logy = MAX(logy, mpz_log10_abs(p.m));
+            logc = mpz_log10_abs(p.c[p.degree]);
+            if (logy > 0.0)
+                *difficulty = (double)p.degree * logy + logc;
+        }
+        mpz_clear(sum);
+        mpz_clear(tmp);
+    }
+    cado_poly_file_clear(&p);
+    return is_snfs;
+}
+
+void nfs_cache_cado_prefix(fact_obj_t *fobj, const char *poly_path)
+{
+    size_t len;
+
+    if (poly_path == NULL)
+    {
+        fobj->nfs_obj.cado_prefix[0] = '\0';
+        return;
+    }
+    snprintf(fobj->nfs_obj.cado_prefix, sizeof(fobj->nfs_obj.cado_prefix),
+        "%s", poly_path);
+    len = strlen(fobj->nfs_obj.cado_prefix);
+    if (len > 5 && strcmp(fobj->nfs_obj.cado_prefix + len - 5, ".poly") == 0)
+        fobj->nfs_obj.cado_prefix[len - 5] = '\0';
+}
+
 int poly_matches_input(const char *filepath, mpz_ptr target_n) {
     FILE *fp = fopen(filepath, "r");
     if (!fp) return 0;
     char line[4096];
     int found = 0;
-	mpz_t N_val, remainder;
+	mpz_t N_val;
 	mpz_init_set_ui(N_val, 0);
-	mpz_init_set_ui(remainder, 1);
     while (fgets(line, sizeof(line), fp)) {
-        if (strncmp(line, "n:", 2) == 0) {
-            char *val = line + 2;
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "n:", 2) == 0) {
+            char *val = p + 2;
             while (*val == ' ' || *val == '\t') val++;
             val[strcspn(val, "\r\n")] = '\0';
-			mpz_set_str(N_val, val, 10);
-			mpz_mod(remainder, N_val, target_n);
-            if (mpz_cmp_ui(remainder, 0 == 0)) {
+			if (mpz_set_str(N_val, val, 10) == 0 &&
+				mpz_sgn(N_val) > 0 && mpz_cmp_ui(target_n, 0) > 0 &&
+				mpz_divisible_p(target_n, N_val)) {
 				found = 1;
 				mpz_set(target_n, N_val);
 			}
@@ -294,7 +481,7 @@ int poly_matches_input(const char *filepath, mpz_ptr target_n) {
         }
     }
     fclose(fp);
-	mpz_clears(N_val, remainder, NULL);
+	mpz_clear(N_val);
     return found;
 }
 
@@ -311,7 +498,10 @@ int check_cadoWorkdir(mpz_ptr target_n, char** candidate_path) {
 #ifdef _WIN32
     WIN32_FIND_DATAA ffd;
     HANDLE hFind = FindFirstFileA("cadoWorkdir/c*.poly", &ffd);
-    if (hFind == INVALID_HANDLE_VALUE) return 0;
+    if (hFind == INVALID_HANDLE_VALUE) {
+		if (self_allocated) { free(*candidate_path); *candidate_path = NULL; }
+		return 0;
+	}
     do {
         if (!(ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
             poly_count++;
@@ -325,7 +515,10 @@ int check_cadoWorkdir(mpz_ptr target_n, char** candidate_path) {
     FindClose(hFind);
 #else
     DIR *dp = opendir(dir);
-    if (!dp) return 0;
+    if (!dp) {
+		if (self_allocated) { free(*candidate_path); *candidate_path = NULL; }
+		return 0;
+	}
     struct dirent *entry;
     while ((entry = readdir(dp)) != NULL) {
         const char *name = entry->d_name;
@@ -342,10 +535,11 @@ int check_cadoWorkdir(mpz_ptr target_n, char** candidate_path) {
 #endif
     if (poly_count != 1) {
         remove_dir_recursive(dir);
-		if (self_allocated) free(*candidate_path);
+		if (self_allocated) { free(*candidate_path); *candidate_path = NULL; }
         return 0;
     }
     if (poly_count == 1 && poly_matches_input(*candidate_path, target_n)) return 1;
+	if (self_allocated) { free(*candidate_path); *candidate_path = NULL; }
     return 0;
 }
 
@@ -361,9 +555,12 @@ void nfs(fact_obj_t *fobj)
 	// statements on the same line) force snfs, or exit when no snfs
 	// polynomial exists.  Restore the caller's value on the way out.
 	int user_snfs = fobj->nfs_obj.snfs;
+	int user_gnfs = fobj->nfs_obj.gnfs;
 
 	// check to see if a nfs job file exists for this input	
 	fobj->nfs_obj.cado_poly_import = 0;
+	if (fobj->nfs_obj.cadoMsieve)
+		fobj->nfs_obj.cado_prefix[0] = '\0';
 	{
 		int ignore_nfs_job = 0;
 		FILE *data;
@@ -384,6 +581,11 @@ void nfs(fact_obj_t *fobj)
 				if (check_cadoWorkdir(g, &candidate_path)) { // match
 					mpz_set(fobj->nfs_obj.gmp_n, g);
 					mpz_set(fobj->N, g);
+					nfs_cache_cado_prefix(fobj, candidate_path);
+					if (nfs_poly_file_is_snfs(candidate_path, g, NULL)) {
+						fobj->nfs_obj.snfs = 1;
+						fobj->nfs_obj.gnfs = 0;
+					}
 					copy_file(candidate_path, "nfs.poly"); // so cado can import
 					copy_file(candidate_path, "nfs.job"); // so parse_job_file inside nfs_run succeeds
 					fobj->nfs_obj.cado_poly_import = 1;
@@ -434,6 +636,10 @@ void nfs(fact_obj_t *fobj)
 					{
 						fobj->nfs_obj.cado_poly_import = 1;
 						fobj->nfs_obj.cado_poly_sqside = sqside;
+						if (nfs_poly_file_is_snfs("nfs.poly", tmpz, NULL)) {
+							fobj->nfs_obj.snfs = 1;
+							fobj->nfs_obj.gnfs = 0;
+						}
 					}
 					else
 					{
@@ -477,6 +683,10 @@ void nfs(fact_obj_t *fobj)
 						fobj->nfs_obj.cado_poly_import = 1;
 						fobj->nfs_obj.cado_poly_sqside = NEITHER_SPQ;
 					}
+					if (nfs_poly_file_is_snfs("nfs.poly", tmpz, NULL)) {
+						fobj->nfs_obj.snfs = 1;
+						fobj->nfs_obj.gnfs = 0;
+					}
 
 					// remove any common factor so the input exactly matches
 					// the file
@@ -493,6 +703,7 @@ void nfs(fact_obj_t *fobj)
 	nfs_run(fobj);
 
 	fobj->nfs_obj.snfs = user_snfs;
+	fobj->nfs_obj.gnfs = user_gnfs;
 	return;
 }
 
@@ -609,18 +820,46 @@ static void nfs_run(fact_obj_t *fobj)
 				nfs_state = fobj->nfs_obj.cado_poly_import ?
 					NFS_STATE_CADO : NFS_STATE_POLY;
 				if (nfs_state == NFS_STATE_CADO) { // read again
+					double poly_difficulty = 0.0;
+					int poly_is_snfs;
+
 					job.poly = (mpz_polys_t*)malloc(sizeof(mpz_polys_t));
 					mpz_poly_init(&job.poly->alg);
 					mpz_poly_init(&job.poly->rat);
 					mpz_init(job.poly->m);
-					if (fobj->nfs_obj.snfs) {
-						job.snfs = (snfs_t*)malloc(sizeof(snfs_t));
-						snfs_init(job.snfs);
+					parse_job_file(fobj, &job); // this may set job.snfs from a type line
+					poly_is_snfs = nfs_poly_file_is_snfs("nfs.poly",
+						fobj->nfs_obj.gmp_n, &poly_difficulty);
+					if (!fobj->nfs_obj.snfs && poly_is_snfs) {
+						fobj->nfs_obj.snfs = 1;
+						fobj->nfs_obj.gnfs = 0;
 					}
-					parse_job_file(fobj, &job); // this will initialize difficulty and sdifficulty
-					if (fobj->nfs_obj.snfs) {
-						job.snfs->poly = job.poly;
+					if (fobj->nfs_obj.snfs || job.snfs != NULL) {
+						if (job.snfs == NULL) {
+							job.snfs = (snfs_t*)malloc(sizeof(snfs_t));
+							snfs_init(job.snfs);
+						}
+						if (job.snfs->poly != job.poly) {
+							mpz_polys_free(job.snfs->poly);
+							free(job.snfs->poly);
+							job.snfs->poly = job.poly;
+						}
 						mpz_set(job.snfs->n, fobj->nfs_obj.gmp_n);
+						if (job.snfs->difficulty <= 0.0) {
+							if (poly_is_snfs && poly_difficulty > 0.0)
+								job.snfs->difficulty = poly_difficulty;
+							else
+								job.snfs->difficulty =
+									(double)gmp_base10(fobj->nfs_obj.gmp_n);
+							job.snfs->sdifficulty = job.snfs->difficulty;
+						}
+						{
+							int coeff;
+							for (coeff = (int)job.poly->alg.degree;
+								coeff >= 0; coeff--)
+								mpz_set(job.snfs->c[coeff],
+									job.poly->alg.coeff[coeff]);
+						}
 					}
 				}
 				break;
@@ -1044,9 +1283,33 @@ static void nfs_run(fact_obj_t *fobj)
 			int nrclients;
 			int n;
 
-			if (job.snfs != NULL) {
-				cadoPower = est_gnfs_size(&job);
-				cadoPower -= cadoPower % 5;
+			if (fobj->nfs_obj.cado_prefix[0] != '\0') {
+				const char *base;
+				n = snprintf(cado_prefix, sizeof(cado_prefix), "%s",
+						fobj->nfs_obj.cado_prefix);
+				if (n < 0 || (size_t)n >= sizeof(cado_prefix)) {
+					printf("nfs: CADO prefix path is too long\n");
+					exit(-1);
+				}
+				base = strrchr(cado_prefix, '/');
+				base = (base != NULL) ? base + 1 : cado_prefix;
+				if (base[0] == 'c' && isdigit((unsigned char)base[1]))
+					cadoPower = atoi(base + 1);
+			}
+			else {
+				if (job.snfs != NULL) {
+					int equiv = est_gnfs_size(&job);
+					if (equiv > 0 && equiv < 999999) {
+						cadoPower = equiv;
+						cadoPower -= cadoPower % 5;
+					}
+				}
+				n = snprintf(cado_prefix, sizeof(cado_prefix),
+						"cadoWorkdir/c%d", cadoPower);
+				if (n < 0 || (size_t)n >= sizeof(cado_prefix)) {
+					printf("nfs: CADO prefix path is too long\n");
+					exit(-1);
+				}
 			}
 
 			n = snprintf(cado_root, sizeof(cado_root), "%s",
@@ -1061,9 +1324,6 @@ static void nfs_run(fact_obj_t *fobj)
 			if (snprintf(cado_script, sizeof(cado_script),
 					"%s/cado-nfs.py", cado_root) >=
 							(int)sizeof(cado_script) ||
-			    snprintf(cado_prefix, sizeof(cado_prefix),
-					"cadoWorkdir/c%d", cadoPower) >=
-							(int)sizeof(cado_prefix) ||
 			    snprintf(cado_poly, sizeof(cado_poly), "%s.poly",
 					cado_prefix) >= (int)sizeof(cado_poly) ||
 			    snprintf(cado_purged, sizeof(cado_purged),
@@ -1587,6 +1847,7 @@ static void nfs_run(fact_obj_t *fobj)
 				sprintf(tmpstr, "c%d.db-shm", cadoPower);	remove(tmpstr);
 				sprintf(tmpstr, "c%d.db-wal", cadoPower);	remove(tmpstr);
 				if (system("rm -r cadoWorkdir") != 0) { /* failure shows up when the output is checked */ }
+				fobj->nfs_obj.cado_prefix[0] = '\0';
 			}
 
 			gettimeofday(&stop, NULL);

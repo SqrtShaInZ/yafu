@@ -754,7 +754,7 @@ int find_brent_form(mpz_t n, snfs_t* form, int verbose, char* flogname)
 	// All of the above forms (and more) can be represented by the generic form a*b^n +/- c
 	// This routine will quickly discover any such generic form less than MAX_SNFS_BITS bits in size.
 
-	maxa = 1000;
+	maxa = 10000;
 	maxb = 100;
     startb = 31;
 

@@ -487,6 +487,7 @@ typedef struct
     uint32_t cadoMsieve;
     int cado_poly_import;
     int cado_poly_sqside;
+    char cado_prefix[GSTR_MAXSIZE];
     int lindep_poly_search;
     char cado_dir[GSTR_MAXSIZE];
     char convert_poly_path[GSTR_MAXSIZE];

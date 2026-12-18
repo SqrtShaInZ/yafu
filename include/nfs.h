@@ -91,6 +91,8 @@ typedef struct
 } snfs_t;
 
 int check_cadoWorkdir(mpz_ptr target_n, char** candidate_path);
+int nfs_poly_file_is_snfs(const char *filepath, mpz_srcptr n, double *difficulty);
+void nfs_cache_cado_prefix(fact_obj_t *fobj, const char *poly_path);
 /* ============================ interface to nfs factoring ============================ */
 extern void nfs(fact_obj_t* fobj);
 extern snfs_t* snfs_find_form(fact_obj_t* fobj, mpz_t n);

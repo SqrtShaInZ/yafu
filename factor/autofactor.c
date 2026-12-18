@@ -2693,6 +2693,7 @@ void factor(fact_obj_t *fobj)
 	if (fobj->nfs_obj.cadoMsieve)
 	{
 		struct stat cado_workdir_stat;
+		fobj->nfs_obj.cado_prefix[0] = '\0';
 		if (stat("cadoWorkdir", &cado_workdir_stat) == 0)
 		{
 			ignore_nfs_job = 1;
@@ -2707,6 +2708,11 @@ void factor(fact_obj_t *fobj)
 				mpz_set(fobj->N, b);
 				mpz_set(origN, b);
 				mpz_set(copyN, b);
+				nfs_cache_cado_prefix(fobj, candidate_path);
+				if (nfs_poly_file_is_snfs(candidate_path, g, NULL)) {
+					fobj->nfs_obj.snfs = 1;
+					fobj->nfs_obj.gnfs = 0;
+				}
 				copy_file(candidate_path, "nfs.poly"); // so cado can import
 				copy_file(candidate_path, "nfs.job"); // so parse_job_file inside nfs_run succeeds
 				fobj->nfs_obj.cado_poly_import = 1;
@@ -2763,6 +2769,10 @@ void factor(fact_obj_t *fobj)
 				{
 					fobj->nfs_obj.cado_poly_import = 1;
 					fobj->nfs_obj.cado_poly_sqside = sqside;
+					if (nfs_poly_file_is_snfs("nfs.poly", tmpz, NULL)) {
+						fobj->nfs_obj.snfs = 1;
+						fobj->nfs_obj.gnfs = 0;
+					}
 				}
 				else
 				{
@@ -2816,6 +2826,10 @@ void factor(fact_obj_t *fobj)
 				{
 					fobj->nfs_obj.cado_poly_import = 1;
 					fobj->nfs_obj.cado_poly_sqside = NEITHER_SPQ;
+				}
+				if (nfs_poly_file_is_snfs("nfs.poly", tmpz, NULL)) {
+					fobj->nfs_obj.snfs = 1;
+					fobj->nfs_obj.gnfs = 0;
 				}
 
 				// remove any common factor so the input exactly matches
