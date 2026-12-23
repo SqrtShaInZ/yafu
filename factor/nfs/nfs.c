@@ -1280,6 +1280,7 @@ static void nfs_run(fact_obj_t *fobj)
 			char buffer[1024];
 			struct stat purge_stat;
 			struct stat prefix_stat;
+			struct stat cycle_stat;
 			int nrclients;
 			int n;
 
@@ -1531,7 +1532,27 @@ static void nfs_run(fact_obj_t *fobj)
 				exit(-1);
 			}
 			checkFilePresence(replay_cycle);
-			copy_file(replay_cycle, cado_cycle);
+
+			/* On a CADO-filtered job the raw replay file has the
+			   unreduced CADO column order/count. The MSieve matrix,
+			   reduced cycle list (.cyc) and dependency list (.dep)
+			   all share the reduced order instead. Resuming LA or
+			   running only the square root must not overwrite the
+			   reduced cycle file with the raw replay output. */
+			{
+				int preserve_reduced_cycles =
+					((fobj->nfs_obj.nfs_phases & NFS_PHASE_LA_RESUME) != 0) ||
+					(((fobj->nfs_obj.nfs_phases & NFS_PHASE_LA) == 0) &&
+					 ((fobj->nfs_obj.nfs_phases & NFS_PHASE_SQRT) != 0));
+				if (!preserve_reduced_cycles ||
+				    stat(cado_cycle, &cycle_stat) != 0) {
+					copy_file(replay_cycle, cado_cycle);
+				}
+				else if (fobj->VFLAG > 0) {
+					printf("nfs: preserving reduced cycle file %s\n",
+						cado_cycle);
+				}
+			}
 			char *purged_absolute_path = realpath(cado_purged, NULL);
 
 			if (lstat(cado_savefile, &prefix_stat) == 0) {
