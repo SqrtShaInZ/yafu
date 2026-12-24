@@ -298,6 +298,12 @@ snfs_t * snfs_find_form(fact_obj_t *fobj, mpz_t n)
 		find_lucas_form(n, poly, fobj->VFLAG, fobj->flogname);
 	}
 
+	if (poly->form_type == SNFS_NONE)
+	{
+		if (fobj->VFLAG >= 0) printf("nfs: searching for brent perfect-power special forms...\n");
+		find_brent_power_form(n, poly, fobj->VFLAG, fobj->flogname);
+	}
+
     gettimeofday(&stopt, NULL);
     t_time = ytools_difftime(&startt, &stopt);
 	if (fobj->VFLAG >= 0) printf("nfs: snfs form detection took %lf seconds\n", t_time);
