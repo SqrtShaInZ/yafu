@@ -102,6 +102,17 @@ static int try_homogeneous_binomial_form(mpz_t base, int exponent, int leading_c
 		mpz_pow_ui(form->base1, base, (unsigned long)(exponent / degree));
 		mpz_mul(form->base1, form->base1, coeff_root);
 		mpz_abs(form->base2, root);
+		{
+			mpz_t common;
+			mpz_init(common);
+			mpz_gcd(common, form->base1, form->base2);
+			if (mpz_cmp_ui(common, 1) > 0)
+			{
+				mpz_divexact(form->base1, form->base1, common);
+				mpz_divexact(form->base2, form->base2, common);
+			}
+			mpz_clear(common);
+		}
 		mpz_set(form->n, n);
 
 		mpz_clear(root);

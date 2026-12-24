@@ -603,6 +603,22 @@ static snfs_t* snfs_generate_form_polys(fact_obj_t* fobj, snfs_t* form_in,
 		xyyxf_to_cyclo_form(fobj, poly);
 		converted = xyyxf_to_hcunningham(poly);
 
+		// Homogeneous binomial forms carry two bases with the same exponent.
+		// Remove a common factor so the rational polynomial is primitive.
+		if ((poly->form_type == SNFS_H_CUNNINGHAM) &&
+			(mpz_cmp_ui(poly->base2, 1) > 0))
+		{
+			mpz_t common;
+			mpz_init(common);
+			mpz_gcd(common, poly->base1, poly->base2);
+			if (mpz_cmp_ui(common, 1) > 0)
+			{
+				mpz_divexact(poly->base1, poly->base1, common);
+				mpz_divexact(poly->base2, poly->base2, common);
+			}
+			mpz_clear(common);
+		}
+
 		// todo: move this and subsequent dealing with primitive factors out of here.
 		// if the user is calling snfs or nfs and we find primitive factors we should maybe
 		// just report them and exit; ask them to restart with the primitive portion.
