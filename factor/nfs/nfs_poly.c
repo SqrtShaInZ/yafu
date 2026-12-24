@@ -317,129 +317,329 @@ snfs_t * snfs_find_form(fact_obj_t *fobj, mpz_t n)
 		return NULL;
 	}
 
+	poly->detected_form = 1;
 	return poly;
 }
 
-int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optimize_poly)
+typedef struct
 {
-	snfs_t* poly, * polys = NULL;
-	int i, npoly, npoly_gen = 0, converted_xyyxf, fibonacci_fallback = 0;
-	FILE *f;
-	nfs_job_t *jobs, *best;
+	mpz_t gmp_n;
+	mpz_t div_n;
+	yfactor_list_t factors;
+	int pref_degree;
+	int alt_degree;
+	int valid;
+} snfs_fobj_state_t;
 
-	if (polyin == NULL)
+static void snfs_state_init(snfs_fobj_state_t* st)
+{
+	mpz_inits(st->gmp_n, st->div_n, NULL);
+	memset(&st->factors, 0, sizeof(st->factors));
+	st->pref_degree = 0;
+	st->alt_degree = 0;
+	st->valid = 0;
+}
+
+static void snfs_factor_list_clone(yfactor_list_t* dst, yfactor_list_t* src)
+{
+	int i;
+
+	memset(dst, 0, sizeof(*dst));
+	mpz_init_set(dst->N, src->N);
+	dst->alloc_factors = (src->alloc_factors > src->num_factors) ?
+		src->alloc_factors : src->num_factors;
+	if (dst->alloc_factors < 1)
+		dst->alloc_factors = 1;
+	dst->num_factors = src->num_factors;
+	dst->total_factors = src->total_factors;
+	dst->aprcl_prove_cutoff = src->aprcl_prove_cutoff;
+	dst->aprcl_display_cutoff = src->aprcl_display_cutoff;
+	dst->factors = (yfactor_t*)xmalloc((size_t)dst->alloc_factors * sizeof(yfactor_t));
+	for (i = 0; i < src->num_factors; i++)
 	{
-		if (fobj->autofact_obj.autofact_active)
+		mpz_init_set(dst->factors[i].factor, src->factors[i].factor);
+		dst->factors[i].count = src->factors[i].count;
+		dst->factors[i].type = src->factors[i].type;
+		dst->factors[i].method = src->factors[i].method;
+		dst->factors[i].curve_num = src->factors[i].curve_num;
+		dst->factors[i].sigma = src->factors[i].sigma;
+		dst->factors[i].tid = src->factors[i].tid;
+		dst->factors[i].vid = src->factors[i].vid;
+	}
+	if ((src->factorization_str != NULL) && (src->str_alloc > 0))
+	{
+		dst->str_alloc = src->str_alloc;
+		dst->factorization_str = (char*)xmalloc((size_t)src->str_alloc);
+		memcpy(dst->factorization_str, src->factorization_str, (size_t)src->str_alloc);
+	}
+	else
+	{
+		dst->factorization_str = NULL;
+		dst->str_alloc = 0;
+	}
+}
+
+static void snfs_state_save(snfs_fobj_state_t* st, fact_obj_t* fobj)
+{
+	if (st->valid)
+	{
+		clear_factor_list(&st->factors);
+		st->valid = 0;
+	}
+	mpz_set(st->gmp_n, fobj->nfs_obj.gmp_n);
+	mpz_set(st->div_n, fobj->div_obj.gmp_n);
+	snfs_factor_list_clone(&st->factors, fobj->factors);
+	st->pref_degree = fobj->nfs_obj.pref_degree;
+	st->alt_degree = fobj->nfs_obj.alt_degree;
+	st->valid = 1;
+}
+
+static void snfs_state_restore(fact_obj_t* fobj, snfs_fobj_state_t* st)
+{
+	yfactor_list_t tmp;
+
+	if (!st->valid)
+		return;
+	mpz_set(fobj->nfs_obj.gmp_n, st->gmp_n);
+	mpz_set(fobj->div_obj.gmp_n, st->div_n);
+	snfs_factor_list_clone(&tmp, &st->factors);
+	clear_factor_list(fobj->factors);
+	*fobj->factors = tmp;
+	fobj->nfs_obj.pref_degree = st->pref_degree;
+	fobj->nfs_obj.alt_degree = st->alt_degree;
+}
+
+static void snfs_state_clear(snfs_fobj_state_t* st)
+{
+	if (st->valid)
+	{
+		clear_factor_list(&st->factors);
+		st->valid = 0;
+	}
+	mpz_clear(st->gmp_n);
+	mpz_clear(st->div_n);
+}
+
+static void snfs_release_states(snfs_fobj_state_t* states, int nstates,
+	snfs_fobj_state_t* initial, int have_initial)
+{
+	int i;
+	if (states != NULL)
+	{
+		for (i = 0; i < nstates; i++)
+			snfs_state_clear(&states[i]);
+		free(states);
+	}
+	if (have_initial)
+		snfs_state_clear(initial);
+}
+
+static int snfs_forms_equal(const snfs_t* a, const snfs_t* b)
+{
+	return (a->form_type == b->form_type) &&
+		(a->exp1 == b->exp1) && (a->exp2 == b->exp2) &&
+		(a->coeff1 == b->coeff1) && (a->coeff2 == b->coeff2) &&
+		(a->cyclo_form == b->cyclo_form) && (a->LM == b->LM) &&
+		(mpz_cmp(a->base1, b->base1) == 0) &&
+		(mpz_cmp(a->base2, b->base2) == 0) &&
+		(mpz_cmp(a->n, b->n) == 0);
+}
+
+static void snfs_add_forms_result(snfs_t*** forms, int* nforms, int* cap,
+	snfs_t* f, int verbose)
+{
+	int i;
+	if (f == NULL)
+		return;
+	if (f->form_type != SNFS_NONE)
+	{
+		for (i = 0; i < *nforms; i++)
 		{
-			// if this is a factor() run, restore the original input.  More
-			// forms are likely to be detected if small factors haven't been removed.
-			poly = snfs_find_form(fobj, fobj->input_N);
+			if (snfs_forms_equal(f, (*forms)[i]))
+			{
+				snfs_clear(f);
+				free(f);
+				return;
+			}
 		}
-		else if (fobj->nfs_obj.snfs)
+		if (*nforms >= *cap)
 		{
-			// this input has been user specified as SNFS
-			poly = snfs_find_form(fobj, fobj->nfs_obj.snfs_fullinput);
+			int newcap = (*cap == 0) ? 8 : (*cap * 2);
+			snfs_t** grown = (snfs_t**)realloc(*forms,
+				(size_t)newcap * sizeof(snfs_t*));
+			if (grown == NULL)
+			{
+				printf("out of memory\n");
+				exit(-1);
+			}
+			*forms = grown;
+			*cap = newcap;
 		}
-		else
+		(*forms)[(*nforms)++] = f;
+		if (verbose > 2)
 		{
-			poly = snfs_find_form(fobj, fobj->nfs_obj.gmp_n);
+			printf("nfs: collected special form type %d exponent %d\\n",
+				(int)f->form_type, f->exp1);
 		}
 	}
 	else
 	{
-		poly = (snfs_t*)malloc(sizeof(snfs_t));
-		snfs_init(poly);
-		snfs_copy_poly(polyin, poly);
-		fibonacci_fallback = polyin->form_type == SNFS_LUCAS &&
-			polyin->exp1 == 0 && polyin->coeff1 == 1 &&
-			polyin->coeff2 == -1;
-		if (fibonacci_fallback && fobj->nfs_obj.lindep_poly_search <= 0)
+		snfs_clear(f);
+		free(f);
+	}
+}
+
+static int snfs_collect_forms(fact_obj_t* fobj, mpz_t n, snfs_t*** out_forms)
+{
+	snfs_t** forms = NULL;
+	int nforms = 0, cap = 0;
+	snfs_t* f;
+
+	*out_forms = NULL;
+
+	if (fobj->VFLAG >= 0) printf("nfs: searching for brent special forms...\n");
+	f = (snfs_t*)malloc(sizeof(snfs_t));
+	snfs_init(f);
+	find_brent_form(n, f, fobj->VFLAG, fobj->flogname);
+	snfs_add_forms_result(&forms, &nforms, &cap, f, fobj->VFLAG);
+
+	if (fobj->VFLAG >= 0) printf("nfs: searching for homogeneous cunningham special forms...\n");
+	f = (snfs_t*)malloc(sizeof(snfs_t));
+	snfs_init(f);
+	find_hcunn_form(n, f, fobj->VFLAG, fobj->flogname);
+	snfs_add_forms_result(&forms, &nforms, &cap, f, fobj->VFLAG);
+
+	if (fobj->VFLAG >= 0) printf("nfs: searching for XYYXF special forms...\n");
+	f = (snfs_t*)malloc(sizeof(snfs_t));
+	snfs_init(f);
+	find_xyyxf_form(n, f, fobj->VFLAG, fobj->flogname);
+	snfs_add_forms_result(&forms, &nforms, &cap, f, fobj->VFLAG);
+
+	if (fobj->VFLAG >= 0) printf("nfs: searching for direct special forms...\n");
+	f = (snfs_t*)malloc(sizeof(snfs_t));
+	snfs_init(f);
+	find_direct_form(n, f, fobj->VFLAG, fobj->flogname);
+	snfs_add_forms_result(&forms, &nforms, &cap, f, fobj->VFLAG);
+
+	if (fobj->VFLAG >= 0) printf("nfs: searching for lucas/fibonacci special forms...\n");
+	f = (snfs_t*)malloc(sizeof(snfs_t));
+	snfs_init(f);
+	find_lucas_form(n, f, fobj->VFLAG, fobj->flogname);
+	snfs_add_forms_result(&forms, &nforms, &cap, f, fobj->VFLAG);
+
+	if (nforms == 0)
+	{
+		free(forms);
+		return 0;
+	}
+	*out_forms = forms;
+	return nforms;
+}
+
+// Perfect-power residual detection is deliberately deferred until after the
+// algebraic forms above have been processed: processing those forms triggers
+// cyclotomic algebraic factorization and Aurifeuillian splitting first.
+static int snfs_append_power_form(fact_obj_t* fobj, mpz_t n,
+	snfs_t*** forms, int* nforms, int verbose)
+{
+	snfs_t* f;
+	snfs_t** grown;
+	int i;
+
+	if (verbose >= 0) printf("nfs: searching for brent perfect-power special forms...\n");
+	f = (snfs_t*)malloc(sizeof(snfs_t));
+	snfs_init(f);
+	find_brent_power_form(n, f, fobj->VFLAG, fobj->flogname);
+	if (f->form_type == SNFS_NONE)
+	{
+		snfs_clear(f);
+		free(f);
+		return 0;
+	}
+	for (i = 0; i < *nforms; i++)
+	{
+		if (snfs_forms_equal(f, (*forms)[i]))
 		{
-			snfs_clear(poly);
-			free(poly);
-			job->snfs = NULL;
+			snfs_clear(f);
+			free(f);
 			return 0;
 		}
 	}
+	grown = (snfs_t**)realloc(*forms, (size_t)(*nforms + 1) * sizeof(snfs_t*));
+	if (grown == NULL)
+	{
+		printf("out of memory\n");
+		exit(-1);
+	}
+	*forms = grown;
+	(*forms)[(*nforms)++] = f;
+	return 1;
+}
 
+static snfs_t* snfs_generate_form_polys(fact_obj_t* fobj, snfs_t* form_in,
+	int fibonacci_fallback, int* npolys_out, int* special_done, int* converted_out)
+{
+	snfs_t* poly;
+	snfs_t* polys = NULL;
+	int npoly = 0;
+	int converted = 0;
+	int i;
+
+	*npolys_out = 0;
+	*special_done = 0;
+	*converted_out = 0;
+
+	poly = (snfs_t*)malloc(sizeof(snfs_t));
 	if (poly == NULL)
 	{
-		if (polyin != NULL)
-		{
-			job->snfs = NULL;
-			return 0;
-		}
-		if (fobj->nfs_obj.lindep_poly_search <= 0 ||
-			(fobj->autofact_obj.autofact_active &&
-			 fobj->autofact_obj.has_snfs_form != SNFS_LUCAS))
-		{
-			job->snfs = NULL;
-			return 0;
-		}
-
-		// Try the general Fibonacci polynomial search only after all existing
-		// special-form detectors have failed.
-		poly = (snfs_t*)malloc(sizeof(snfs_t));
-		if (poly == NULL)
-		{
-			job->snfs = NULL;
-			return 0;
-		}
-		snfs_init(poly);
-		poly->form_type = SNFS_LUCAS;
-		poly->coeff1 = 1;
-		poly->coeff2 = -1;
-		mpz_set(poly->n, fobj->nfs_obj.gmp_n);
-		fibonacci_fallback = 1;
-		if (fobj->VFLAG >= 0)
-			printf("nfs: trying Fibonacci LLL polynomial search\n");
+		printf("out of memory\n");
+		exit(-1);
 	}
+	snfs_init(poly);
+	snfs_copy_poly(form_in, poly);
 
-	converted_xyyxf = 0;
 	if (!fibonacci_fallback)
 	{
 		xyyxf_to_cyclo_form(fobj, poly);
-		converted_xyyxf = xyyxf_to_hcunningham(poly);
+		converted = xyyxf_to_hcunningham(poly);
 
-	// todo: move this and subsequent dealing with primitive factors out of here.  
-	// if the user is calling snfs or nfs and we find primitive factors we should maybe
-	// just report them and exit; ask them to restart with the primitive portion.
-	// if the user is calling factor() then we are in a better position to remove factors
-	// we find and continue down the best path.
-	// AVX-ECM also uses this to help determine if it is better to do special reductions when possible.
-	if (!poly->cyclo_form && remove_binomial_power_factors(fobj, poly, fobj->VFLAG))
-	{
-		// a sum/difference of powers split the input; check what is left
-		if (nfs_check_special_case(fobj) == 1)
+		// todo: move this and subsequent dealing with primitive factors out of here.
+		// if the user is calling snfs or nfs and we find primitive factors we should maybe
+		// just report them and exit; ask them to restart with the primitive portion.
+		// if the user is calling factor() then we are in a better position to remove factors
+		// we find and continue down the best path.
+		// AVX-ECM also uses this to help determine if it is better to do special reductions when possible.
+		if (!poly->cyclo_form && remove_binomial_power_factors(fobj, poly, fobj->VFLAG))
 		{
-			job->snfs = NULL;
-			snfs_clear(poly);
-			free(poly);
-			return -2;
+			// a sum/difference of powers split the input; check what is left
+			if (nfs_check_special_case(fobj) == 1)
+			{
+				snfs_clear(poly);
+				free(poly);
+				*special_done = 1;
+				return NULL;
+			}
+		}
+
+		if (!poly->cyclo_form && (poly->form_type != SNFS_DIRECT) &&
+			(poly->form_type != SNFS_XYYXF) &&
+			(poly->coeff1 == 1) && (abs(poly->coeff2) == 1))
+		{
+			// see if there are algebraic factors we can remove from the input nfs_obj.gmp_n
+			remove_algebraic_factors(fobj, poly, fobj->primes, fobj->num_p, fobj->VFLAG);
+
+			// check if what we have left still qualifies as NFS
+			if (nfs_check_special_case(fobj) == 1)
+			{
+				snfs_clear(poly);
+				free(poly);
+				*special_done = 1;
+				return NULL;
+			}
 		}
 	}
 
-	if (!poly->cyclo_form && (poly->form_type != SNFS_DIRECT) && (poly->form_type != SNFS_XYYXF) &&
-		(poly->coeff1 == 1) && (abs(poly->coeff2) == 1))
-	{
-		// see if there are algebraic factors we can remove from the input nfs_obj.gmp_n
-		remove_algebraic_factors(fobj, poly, fobj->primes, fobj->num_p, fobj->VFLAG);
-
-		// check if what we have left still qualifies as NFS
-		int result = nfs_check_special_case(fobj);
-
-		if (result == 1)
-		{
-			// finished as a special case
-			job->snfs = NULL;
-			snfs_clear(poly);
-			free(poly);
-			return -2;
-		}
-	}
-	}
-
-	// with the form detected and algebraic factors removed, 
+	// with the form detected and algebraic factors removed,
 	// create a good polynomial.  start by making sure the input number
 	// is the one with any previously found factors removed.
 	mpz_gcd(poly->n, poly->n, fobj->nfs_obj.gmp_n);
@@ -459,13 +659,13 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 
 	if (mpz_cmp_ui(poly->n, 1) <= 0)
 	{
-		job->snfs = NULL;
 		snfs_clear(poly);
 		free(poly);
-		return -2;
+		*special_done = 1;
+		return NULL;
 	}
 
-	if (fibonacci_fallback)
+	if (fibonacci_fallback || poly->form_type == SNFS_LUCAS)
 	{
 		polys = gen_lucas_poly(fobj, poly, &npoly);
 	}
@@ -473,16 +673,12 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 	{
 		polys = gen_xyyxf_poly(fobj, poly, &npoly);
 	}
-	else if (poly->form_type == SNFS_LUCAS)
-	{
-		polys = gen_lucas_poly(fobj, poly, &npoly);
-	}
 	else
 	{
 		polys = gen_brent_poly(fobj, poly, &npoly);
 	}
 
-	if (converted_xyyxf)
+	if (converted)
 	{
 		// The H-Cunningham difficulty heuristic assumes small bases.  A converted
 		// XYYXF form can have a large second base, so keep its estimate at least
@@ -494,6 +690,274 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 				polys[i].difficulty = input_digits;
 		}
 	}
+
+	snfs_clear(poly);
+	free(poly);
+
+	if ((npoly == 0) && (polys != NULL))
+	{
+		free(polys);
+		polys = NULL;
+	}
+
+	*npolys_out = npoly;
+	*converted_out = converted;
+	return polys;
+}
+
+int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optimize_poly)
+{
+	snfs_t *poly = NULL, *polys = NULL;
+	int i, npoly = 0, npoly_gen = 0, fibonacci_fallback = 0;
+	FILE *f;
+	nfs_job_t *jobs = NULL, *best;
+	snfs_fobj_state_t* states = NULL;
+	int nstates = 0;
+	snfs_fobj_state_t initial_state;
+	int have_initial_state = 0;
+	snfs_t** forms = NULL;
+	int nforms = 0;
+	int power_done = 0;
+	mpz_t detect_n;
+
+	mpz_init(detect_n);
+	snfs_state_init(&initial_state);
+
+	if (polyin == NULL)
+	{
+		if (fobj->autofact_obj.autofact_active)
+		{
+			// if this is a factor() run, restore the original input.  More
+			// forms are likely to be detected if small factors haven't been removed.
+			mpz_set(detect_n, fobj->input_N);
+		}
+		else if (fobj->nfs_obj.snfs)
+		{
+			// this input has been user specified as SNFS
+			mpz_set(detect_n, fobj->nfs_obj.snfs_fullinput);
+		}
+		else
+		{
+			mpz_set(detect_n, fobj->nfs_obj.gmp_n);
+		}
+
+		nforms = snfs_collect_forms(fobj, detect_n, &forms);
+		if (nforms == 0)
+		{
+			snfs_append_power_form(fobj, detect_n, &forms, &nforms, fobj->VFLAG);
+			power_done = 1;
+		}
+
+		if (nforms == 0)
+		{
+			if (fobj->nfs_obj.lindep_poly_search <= 0 ||
+				(fobj->autofact_obj.autofact_active &&
+				 fobj->autofact_obj.has_snfs_form != SNFS_LUCAS))
+			{
+				mpz_clear(detect_n);
+				job->snfs = NULL;
+				return 0;
+			}
+
+			// Try the general Fibonacci polynomial search only after all existing
+			// special-form detectors have failed.
+			poly = (snfs_t*)malloc(sizeof(snfs_t));
+			if (poly == NULL)
+			{
+				mpz_clear(detect_n);
+				job->snfs = NULL;
+				return 0;
+			}
+			snfs_init(poly);
+			poly->form_type = SNFS_LUCAS;
+			poly->coeff1 = 1;
+			poly->coeff2 = -1;
+			mpz_set(poly->n, fobj->nfs_obj.gmp_n);
+			fibonacci_fallback = 1;
+			if (fobj->VFLAG >= 0)
+				printf("nfs: trying Fibonacci LLL polynomial search\n");
+		}
+	}
+	else if (polyin->detected_form)
+	{
+		// Re-run all available detectors so that polynomials from every form can
+		// be generated and compared.
+		mpz_set(detect_n, polyin->n);
+		nforms = snfs_collect_forms(fobj, detect_n, &forms);
+		if (nforms == 0)
+		{
+			snfs_append_power_form(fobj, detect_n, &forms, &nforms, fobj->VFLAG);
+			power_done = 1;
+		}
+		if (nforms == 0)
+		{
+			poly = (snfs_t*)malloc(sizeof(snfs_t));
+			snfs_init(poly);
+			snfs_copy_poly(polyin, poly);
+			fibonacci_fallback = 0;
+		}
+	}
+	else
+	{
+		poly = (snfs_t*)malloc(sizeof(snfs_t));
+		snfs_init(poly);
+		snfs_copy_poly(polyin, poly);
+		fibonacci_fallback = polyin->form_type == SNFS_LUCAS &&
+			polyin->exp1 == 0 && polyin->coeff1 == 1 &&
+			polyin->coeff2 == -1;
+		if (fibonacci_fallback && fobj->nfs_obj.lindep_poly_search <= 0)
+		{
+			mpz_clear(detect_n);
+			snfs_clear(poly);
+			free(poly);
+			job->snfs = NULL;
+			return 0;
+		}
+	}
+
+	if (nforms > 0)
+	{
+		int fi;
+		if (fobj->VFLAG >= 0 && nforms > 1)
+			printf("nfs: comparing %d special forms\n", nforms);
+
+		snfs_state_save(&initial_state, fobj);
+		have_initial_state = 1;
+		nstates = nforms + 1; // one extra slot for the deferred perfect-power form
+		states = (snfs_fobj_state_t*)calloc((size_t)nstates, sizeof(snfs_fobj_state_t));
+		if (states == NULL)
+		{
+			printf("out of memory\n");
+			exit(-1);
+		}
+		for (i = 0; i < nstates; i++)
+			snfs_state_init(&states[i]);
+
+		fi = 0;
+		while (fi < nforms || !power_done)
+		{
+			if (!power_done && (fi >= nforms))
+			{
+				power_done = 1;
+				snfs_append_power_form(fobj, detect_n, &forms, &nforms, fobj->VFLAG);
+				if (fi >= nforms)
+					break;
+			}
+			if (fi >= nforms)
+				break;
+			int special_done = 0, converted = 0, f_npoly = 0;
+			snfs_t* f_polys;
+
+			snfs_state_restore(fobj, &initial_state);
+			f_polys = snfs_generate_form_polys(fobj, forms[fi], 0, &f_npoly,
+				&special_done, &converted);
+			snfs_state_save(&states[fi], fobj);
+
+			if (special_done)
+			{
+				snfs_state_restore(fobj, &states[fi]);
+				if (f_polys != NULL)
+					free(f_polys);
+				for (i = 0; i < nforms; i++)
+				{
+					if (forms[i] != NULL)
+					{
+						snfs_clear(forms[i]);
+						free(forms[i]);
+					}
+				}
+				free(forms);
+				snfs_release_states(states, nstates, &initial_state, have_initial_state);
+				mpz_clear(detect_n);
+				job->snfs = NULL;
+				return -2;
+			}
+
+			if ((f_npoly > 0) && (f_polys != NULL))
+			{
+				snfs_t* grown = (snfs_t*)realloc(polys,
+					(size_t)(npoly + f_npoly) * sizeof(snfs_t));
+				if (grown == NULL)
+				{
+					printf("out of memory\n");
+					exit(-1);
+				}
+				polys = grown;
+				for (i = 0; i < f_npoly; i++)
+				{
+					polys[npoly + i] = f_polys[i];
+					polys[npoly + i].source_id = fi;
+				}
+				npoly += f_npoly;
+				free(f_polys);
+			}
+			else if (f_polys != NULL)
+			{
+				free(f_polys);
+			}
+			fi++;
+		}
+
+		for (i = 0; i < nforms; i++)
+		{
+			if (forms[i] != NULL)
+			{
+				snfs_clear(forms[i]);
+				free(forms[i]);
+			}
+		}
+		free(forms);
+		forms = NULL;
+		nforms = 0;
+
+		if (npoly == 0)
+		{
+			snfs_state_restore(fobj, &initial_state);
+			snfs_release_states(states, nstates, &initial_state, have_initial_state);
+			states = NULL;
+			have_initial_state = 0;
+			mpz_clear(detect_n);
+			job->snfs = NULL;
+			if (fobj->VFLAG >= 0)
+				printf("nfs: no snfs polynomial with small coefficients found\n");
+			return 0;
+		}
+	}
+	else
+	{
+		int special_done = 0, converted = 0;
+		polys = snfs_generate_form_polys(fobj, poly, fibonacci_fallback,
+			&npoly, &special_done, &converted);
+		if (special_done)
+		{
+			if (poly != NULL)
+			{
+				snfs_clear(poly);
+				free(poly);
+			}
+			mpz_clear(detect_n);
+			job->snfs = NULL;
+			return -2;
+		}
+		if (poly != NULL)
+		{
+			snfs_clear(poly);
+			free(poly);
+			poly = NULL;
+		}
+		if (npoly == 0)
+		{
+			if (polys != NULL)
+				free(polys);
+			mpz_clear(detect_n);
+			job->snfs = NULL;
+			if (fobj->VFLAG >= 0)
+				printf("nfs: no snfs polynomial with small coefficients found\n");
+			return 0;
+		}
+	}
+	poly = NULL;
+	mpz_clear(detect_n);
 
 	// everything generated is cleared at the end, whatever survives the
 	// degree filter and the ranking.
@@ -516,8 +980,16 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 	if (npoly == 0)
 	{
 		job->snfs = NULL;
-		snfs_clear(poly);
-		free(poly);
+		if (poly != NULL)
+		{
+			snfs_clear(poly);
+			free(poly);
+		}
+		if (have_initial_state)
+			snfs_state_restore(fobj, &initial_state);
+		snfs_release_states(states, nstates, &initial_state, have_initial_state);
+		states = NULL;
+		have_initial_state = 0;
 
 		if (fobj->VFLAG >= 0)
 		{
@@ -553,6 +1025,11 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
         npoly = snfs_rank_polys(fobj, polys, npoly);
     }
 
+	if (states != NULL)
+	{
+		snfs_state_restore(fobj, &states[polys[0].source_id]);
+	}
+
 	if (!optimize_poly)
 	{
 		// autofactor sometimes just wants to know if this could be an snfs job,
@@ -570,9 +1047,15 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 		{
 			snfs_clear(&polys[i]);
 		}
-		snfs_clear(poly);
-		free(poly);
+		if (poly != NULL)
+		{
+			snfs_clear(poly);
+			free(poly);
+		}
 		free(polys);
+		snfs_release_states(states, nstates, &initial_state, have_initial_state);
+		states = NULL;
+		have_initial_state = 0;
 
 		return 1;
 	}
@@ -684,10 +1167,16 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 			{
 				snfs_clear(&polys[i]);
 			}
-			snfs_clear(poly);
-			free(poly);
+			if (poly != NULL)
+			{
+				snfs_clear(poly);
+				free(poly);
+			}
 			free(polys);
 			free(jobs);
+			snfs_release_states(states, nstates, &initial_state, have_initial_state);
+			states = NULL;
+			have_initial_state = 0;
 
             return -1;
         }
@@ -695,6 +1184,11 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 
 	// return best job, which contains the best poly
 	best = snfs_test_sieve(fobj, polys, npoly, jobs, 0);
+
+	if ((states != NULL) && (best != NULL) && (best->snfs != NULL))
+	{
+		snfs_state_restore(fobj, &states[best->snfs->source_id]);
+	}
 
 	if (fobj->VFLAG > 0)
 	{
@@ -777,15 +1271,20 @@ int snfs_choose_poly(fact_obj_t* fobj, nfs_job_t* job, snfs_t* polyin, int optim
 	// also create a .fb file
 	ggnfs_to_msieve(fobj, job);
 
-cleanup:
     for (i = 0; i < npoly_gen; i++)
     {
         snfs_clear(&polys[i]);
     }
-	snfs_clear(poly);
-	free(poly);
+	if (poly != NULL)
+	{
+		snfs_clear(poly);
+		free(poly);
+	}
 	free(polys);
 	free(jobs);
+	snfs_release_states(states, nstates, &initial_state, have_initial_state);
+	states = NULL;
+	have_initial_state = 0;
 
 	return npoly;
 }

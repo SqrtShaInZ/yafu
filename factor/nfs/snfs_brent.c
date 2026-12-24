@@ -184,6 +184,8 @@ static int try_power_residue_form(mpz_t base, int exponent, mpz_t residue,
 			mpz_divexact(base1, base1, common);
 			mpz_divexact(root, root, common);
 		}
+		if (mpz_cmp_ui(root, 1) <= 0)
+			continue;
 
 		form->form_type = SNFS_H_CUNNINGHAM;
 		form->coeff1 = 1;
@@ -885,6 +887,21 @@ static int find_brent_form_internal(mpz_t n, snfs_t* form, int verbose,
 		{
 			// find any n = a*i^j + c, where a is arbitrary and c < 2^32
 			mpz_mul(p, p, b);		// p = i^j
+			if (power_search)
+			{
+				mpz_mod(r, p, n);
+				mpz_sub(q, n, r);
+				if (mpz_cmp_ui(r, 0) > 0)
+				{
+					if ((mpz_cmp(r, p) != 0) &&
+						try_power_residue_form(b, j, r, -1, n, form, verbose, flogname))
+						goto done;
+					if ((mpz_cmp(q, n) != 0) &&
+						try_power_residue_form(b, j, q, 1, n, form, verbose, flogname))
+						goto done;
+				}
+				continue;
+			}
 			mpz_add_ui(r, n, inc);	// r = n + 2^30
 			mpz_mod(r, r, p);		// r = (n + 2^30) % i^j
 			//gmp_printf("base = %d, exp = %d, p = %Zd, r = %Zd, size(r) = %d\n", i, j, p, r, mpz_sizeinbase(r, 2));
@@ -1066,21 +1083,11 @@ static int find_brent_form_internal(mpz_t n, snfs_t* form, int verbose,
 				goto done;
 			}
 
-			// A large remainder can still give a homogeneous binomial form
-			// when it is a perfect d-th power for a divisor d of the exponent
-			// (e.g. 70^95 - 190^35 = (70^19)^5 - (190^7)^5).
-			if (power_search && (mpz_cmp_ui(r, 0) > 0))
-			{
-				if ((mpz_cmp(r, p) != 0) &&
-					try_power_residue_form(b, j, r, -1, n, form, verbose, flogname))
-					goto done;
-				if ((mpz_cmp(q, n) != 0) &&
-					try_power_residue_form(b, j, q, 1, n, form, verbose, flogname))
-					goto done;
-			}
-
 		}
 	}
+
+	if (power_search)
+		goto done;
 
 	// this checks x^n +- p, p small, up to a larger exponent value
 	maxb = 1000;
