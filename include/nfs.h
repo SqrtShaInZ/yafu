@@ -75,6 +75,8 @@ typedef struct
     enum snfs_form_e form_type;
     int LM;     // 1: M, -1: L, 0: neither
     int cyclo_form; // generated directly from a targeted cyclotomic form
+    int detected_form; // returned by snfs_find_form; snfs_choose_poly may retry all forms
+    int source_id;     // candidate form/state index for aggregated polynomials
 
     mpz_polys_t* poly;
     mpz_t c[MAX_POLY_DEGREE + 1]; // scratch space -- converted to mpz_poly_t
