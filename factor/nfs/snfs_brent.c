@@ -187,24 +187,38 @@ static int try_power_residue_form(mpz_t base, int exponent, mpz_t residue,
 		if (mpz_cmp_ui(root, 1) <= 0)
 			continue;
 
-		form->form_type = SNFS_H_CUNNINGHAM;
-		form->coeff1 = 1;
-		form->coeff2 = sign;
-		form->exp1 = pd->d;
-		mpz_set(form->base1, base1);
-		mpz_set(form->base2, root);
-		mpz_set(form->n, n);
-
-		if (verbose >= 0)
-			gmp_printf("nfs: input divides %Zd^%d %c %Zd^%d\n",
-				form->base1, pd->d, (sign < 0) ? '-' : '+', root, pd->d);
+		// If both terms are squares, this is really a difference/sum of
+		// (2d)-th powers.  Expose the larger cyclotomic exponent so the
+		// algebraic-factor splitter handles it, rather than handing a
+		// non-primitive odd-power form to the Aurifeuillian code.
 		{
-			char* s1 = mpz_get_str(NULL, 10, form->base1);
-			char* s2 = mpz_get_str(NULL, 10, root);
-			logprint_oc(flogname, "a", "nfs: input divides %s^%d %c %s^%d\n",
-				s1, pd->d, (sign < 0) ? '-' : '+', s2, pd->d);
-			free(s1);
-			free(s2);
+			int form_exp = pd->d;
+			while (mpz_perfect_square_p(base1) && mpz_perfect_square_p(root))
+			{
+				mpz_sqrt(base1, base1);
+				mpz_sqrt(root, root);
+				form_exp *= 2;
+			}
+
+			form->form_type = SNFS_H_CUNNINGHAM;
+			form->coeff1 = 1;
+			form->coeff2 = sign;
+			form->exp1 = form_exp;
+			mpz_set(form->base1, base1);
+			mpz_set(form->base2, root);
+			mpz_set(form->n, n);
+
+			if (verbose >= 0)
+				gmp_printf("nfs: input divides %Zd^%d %c %Zd^%d\n",
+					form->base1, form_exp, (sign < 0) ? '-' : '+', root, form_exp);
+			{
+				char* s1 = mpz_get_str(NULL, 10, form->base1);
+				char* s2 = mpz_get_str(NULL, 10, root);
+				logprint_oc(flogname, "a", "nfs: input divides %s^%d %c %s^%d\n",
+					s1, form_exp, (sign < 0) ? '-' : '+', s2, form_exp);
+				free(s1);
+				free(s2);
+			}
 		}
 
 		mpz_clears(root, base1, common, NULL);
