@@ -116,6 +116,103 @@ static int try_homogeneous_binomial_form(mpz_t base, int exponent, int leading_c
 	return 0;
 }
 
+// The divisors d of an exponent that give a polynomial degree phi(d) in
+// [4, 12].  Together with a cheap modular residue filter, a perfect d-th
+// power residue of i^j (mod n) gives a homogeneous binomial form just like
+// the d-th power +/- 1 Brent case.
+typedef struct
+{
+	int d;
+	unsigned long prime;
+	uint64_t mask;
+} power_divisor_t;
+
+static const power_divisor_t power_divisors[] = {
+	{  5, 41, 0x1410800420bULL },
+	{  7, 43, 0x430000000c3ULL },
+	{  8, 41, 0x2000050403ULL },
+	{  9, 37, 0x1080000043ULL },
+	{ 10, 41, 0x10100000203ULL },
+	{ 11, 23, 0x400003ULL },
+	{ 12, 37, 0x4000403ULL },
+	{ 13, 53, 0x10000040800003ULL },
+	{ 14, 43, 0x1000000043ULL },
+	{ 15, 31, 0x40000003ULL },
+	{ 16, 17, 0x3ULL },
+	{ 18, 37, 0x1000000003ULL },
+	{ 20, 41, 0x10000000003ULL },
+	{ 21, 43, 0x40000000003ULL },
+	{ 22, 23, 0x3ULL },
+	{ 24, 37, 0x4000403ULL },
+	{ 26, 53, 0x10000000000003ULL },
+	{ 28, 29, 0x3ULL },
+	{ 30, 31, 0x3ULL },
+	{ 36, 37, 0x3ULL },
+	{ 42, 43, 0x3ULL }
+};
+
+static int try_power_residue_form(mpz_t base, int exponent, mpz_t residue,
+	int sign, mpz_t n, snfs_t* form, int verbose, char* flogname)
+{
+	int i;
+	mpz_t root, base1, common;
+
+	if (mpz_sgn(residue) <= 0)
+		return 0;
+
+	mpz_inits(root, base1, common, NULL);
+	for (i = 0; i < (int)(sizeof(power_divisors) / sizeof(power_divisors[0])); i++)
+	{
+		const power_divisor_t* pd = &power_divisors[i];
+		unsigned long rem;
+
+		if (pd->d > exponent)
+			break;
+		if ((exponent % pd->d) != 0)
+			continue;
+
+		rem = mpz_fdiv_ui(residue, pd->prime);
+		if (((pd->mask >> rem) & 1ULL) == 0)
+			continue;
+		if (!mpz_root(root, residue, (unsigned long)pd->d))
+			continue;
+
+		mpz_pow_ui(base1, base, (unsigned long)(exponent / pd->d));
+		mpz_gcd(common, base1, root);
+		if (mpz_cmp_ui(common, 1) > 0)
+		{
+			mpz_divexact(base1, base1, common);
+			mpz_divexact(root, root, common);
+		}
+
+		form->form_type = SNFS_H_CUNNINGHAM;
+		form->coeff1 = 1;
+		form->coeff2 = sign;
+		form->exp1 = pd->d;
+		mpz_set(form->base1, base1);
+		mpz_set(form->base2, root);
+		mpz_set(form->n, n);
+
+		if (verbose >= 0)
+			gmp_printf("nfs: input divides %Zd^%d %c %Zd^%d\n",
+				form->base1, pd->d, (sign < 0) ? '-' : '+', root, pd->d);
+		{
+			char* s1 = mpz_get_str(NULL, 10, form->base1);
+			char* s2 = mpz_get_str(NULL, 10, root);
+			logprint_oc(flogname, "a", "nfs: input divides %s^%d %c %s^%d\n",
+				s1, pd->d, (sign < 0) ? '-' : '+', s2, pd->d);
+			free(s1);
+			free(s2);
+		}
+
+		mpz_clears(root, base1, common, NULL);
+		return 1;
+	}
+
+	mpz_clears(root, base1, common, NULL);
+	return 0;
+}
+
 #define CYCLO_N_BOUND 2000
 /* The supplied reference cases call detect_cyclo_snfs(..., 1000000). */
 #define CYCLO_K_MAX 1000000
@@ -738,7 +835,8 @@ cleanup:
 	return ok;
 }
 
-int find_brent_form(mpz_t n, snfs_t* form, int verbose, char* flogname)
+static int find_brent_form_internal(mpz_t n, snfs_t* form, int verbose,
+	char* flogname, int power_search)
 {
 	int i,j,maxa,maxb,startb;
 	mpz_t p, a, b, r, q;
@@ -968,6 +1066,19 @@ int find_brent_form(mpz_t n, snfs_t* form, int verbose, char* flogname)
 				goto done;
 			}
 
+			// A large remainder can still give a homogeneous binomial form
+			// when it is a perfect d-th power for a divisor d of the exponent
+			// (e.g. 70^95 - 190^35 = (70^19)^5 - (190^7)^5).
+			if (power_search && (mpz_cmp_ui(r, 0) > 0))
+			{
+				if ((mpz_cmp(r, p) != 0) &&
+					try_power_residue_form(b, j, r, -1, n, form, verbose, flogname))
+					goto done;
+				if ((mpz_cmp(q, n) != 0) &&
+					try_power_residue_form(b, j, q, 1, n, form, verbose, flogname))
+					goto done;
+			}
+
 		}
 	}
 
@@ -1126,6 +1237,16 @@ done:
 	mpz_clear(q);
 
 	return returncode;
+}
+
+int find_brent_form(mpz_t n, snfs_t* form, int verbose, char* flogname)
+{
+	return find_brent_form_internal(n, form, verbose, flogname, 0);
+}
+
+int find_brent_power_form(mpz_t n, snfs_t* form, int verbose, char* flogname)
+{
+	return find_brent_form_internal(n, form, verbose, flogname, 1);
 }
 
 void find_hcunn_form(mpz_t n, snfs_t* form, int verbose, char* flogname)

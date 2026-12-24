@@ -285,6 +285,7 @@ int cyclo_eval_homogeneous(mpz_t result, int index, mpz_t a, mpz_t b);
 int cyclo_build_homogeneous_pair(mpz_t n, int index, mpz_t a,
     mpz_t b, snfs_t* form);
 int find_brent_form(mpz_t n, snfs_t* form, int verbose, char* flogname);
+int find_brent_power_form(mpz_t n, snfs_t* form, int verbose, char* flogname);
 int xyyxf_to_cyclo_form(fact_obj_t* fobj, snfs_t* form);
 void find_hcunn_form(mpz_t n, snfs_t* form, int verbose, char* flogname);
 void find_xyyxf_form(mpz_t n, snfs_t* form, int verbose, char* flogname);
